@@ -1,0 +1,23 @@
+{
+  "name": "kube",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "for f in tests/*.test.ts; do bun test $f & p=\"$p $!\"; done; for i in $p; do wait $i || r=1; done; exit ${r:-0}"
+  },
+  "dependencies": {
+    "@fontsource-variable/rubik": "^6.0.0",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "@types/three": "^0.188.0",
+    "playwright-core": "^1.66.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}
