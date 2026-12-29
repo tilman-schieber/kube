@@ -8,6 +8,8 @@ import { HEX, reducedMotion } from './dom'
 
 const v = (a: V3) => new THREE.Vector3(...a)
 const EMPTY = new THREE.Color('#39504c')
+/** Turn markers: a colour that no sticker has. */
+const MARK = '#e5189b'
 
 export class View3D {
   el: HTMLElement
@@ -46,7 +48,7 @@ export class View3D {
     this.setPuzzle(id)
     this.ro = new ResizeObserver(() => this.resize()); this.ro.observe(el); this.resize()
   }
-  dispose() { this.off.abort(); cancelAnimationFrame(this.raf); this.ro.disconnect(); this.orbit?.dispose(); this.scene.traverse(o => { if (o instanceof THREE.Mesh) { o.geometry.dispose(); (o.material as THREE.Material).dispose() } }); this.r?.dispose(); this.r?.domElement.remove() }
+  dispose() { this.off.abort(); this.clearArrow(); cancelAnimationFrame(this.raf); this.ro.disconnect(); this.orbit?.dispose(); this.scene.traverse(o => { if (o instanceof THREE.Mesh) { o.geometry.dispose(); (o.material as THREE.Material).dispose() } }); this.r?.dispose(); this.r?.domElement.remove() }
 
   setPuzzle(id: PuzzleId) {
     const p = this.p = getPuzzle(id); this.root.clear(); this.groups = []; this.stickers = []
@@ -106,24 +108,73 @@ export class View3D {
     }
     this.draw()
   }
-  /** Curved arrow around the layer that turns next. */
+  /**
+   * Shows the next turn: a frame around the block that moves, one curved arrow per moving layer,
+   * and for half turns a longer sweep, a double head and a "2×" badge.
+   */
   showArrow(m: string | null) {
-    this.arrow.traverse(o => { if (o instanceof THREE.Mesh) { o.geometry.dispose(); (o.material as THREE.Material).dispose() } }); this.arrow.clear()
+    this.clearArrow()
     if (m) {
-      const t = parseTurn(this.p, m), ax = t.axis, whole = /^[xyz]/.test(m), n = this.p.n
-      const rad = this.p.isCube ? n * 0.735 + (whole ? 0.25 : 0) : whole ? 3 : t.mid > 2 ? 1.25 : 2.35
-      const mid = this.p.isCube ? t.mid : whole ? -0.4 : t.mid - 0.25
-      const cam = this.home.clone().normalize(), a = v(ax), u = cam.sub(a.clone().multiplyScalar(cam.dot(a))).normalize(), w = a.clone().cross(u)
-      const span = 1.15, s = Math.sign(t.angle), at = (q: number) => u.clone().multiplyScalar(Math.cos(q) * rad).add(w.clone().multiplyScalar(Math.sin(q) * rad)).add(a.clone().multiplyScalar(mid))
-      const curve = new THREE.CatmullRomCurve3(Array.from({ length: 20 }, (_, i) => at(s * (-span / 2 + span * i / 19))))
-      const size = this.p.isCube ? 0.016 * n + 0.012 : 0.045, mat = () => new THREE.MeshBasicMaterial({ color: '#ffffff' })
-      this.arrow.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 32, size, 10), mat()))
-      const cone = new THREE.Mesh(new THREE.ConeGeometry(size * 3, size * 6, 20), mat()), end = at(s * (span / 2 + size * 2 / rad)), tan = at(s * (span / 2 + 0.05)).sub(at(s * span / 2)).normalize()
-      cone.position.copy(end); cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), tan); this.arrow.add(cone)
-      if (Math.abs(t.angle) > 3) { const c2 = cone.clone(); c2.material = mat(); c2.geometry = cone.geometry.clone(); c2.position.copy(at(s * (span / 2 - size * 4 / rad))); c2.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), at(s * (span / 2 - 0.12)).sub(at(s * (span / 2 - 0.17))).normalize()); this.arrow.add(c2) }
+      const p = this.p, t = parseTurn(p, m), whole = /^[xyz]/.test(m), n = p.n, half = Math.abs(t.angle) > 3
+      const a = v(t.axis), cam = this.home.clone().normalize(), u = cam.sub(a.clone().multiplyScalar(cam.dot(a))).normalize(), w = a.clone().cross(u)
+      const rad = p.isCube ? n * 0.735 + (whole ? 0.25 : 0) : whole ? 3 : t.mid > 2 ? 1.25 : 2.35
+      // Cube layers that move, as offsets along the axis.
+      const layers = p.isCube ? Array.from({ length: n }, (_, k) => k + 0.5 - n / 2).filter(d => t.has(mul(t.axis, d))) : []
+      const mids = !p.isCube ? [whole ? -0.4 : t.mid - 0.25] : whole ? [t.mid] : layers
+      const span = half ? 1.85 : 1.15, s = Math.sign(t.angle), size = p.isCube ? 0.016 * n + 0.012 : 0.045
+      const at = (q: number, mid: number, r = rad) => u.clone().multiplyScalar(Math.cos(q) * r).add(w.clone().multiplyScalar(Math.sin(q) * r)).add(a.clone().multiplyScalar(mid))
+      for (const mid of mids) {
+        const curve = new THREE.CatmullRomCurve3(Array.from({ length: 24 }, (_, i) => at(s * (-span / 2 + span * i / 23), mid)))
+        this.outlined(new THREE.TubeGeometry(curve, 40, size, 10), new THREE.TubeGeometry(curve, 40, size * 1.6, 10))
+        const head = (q: number) => {
+          const dir = at(s * (q + 0.025), mid).sub(at(s * (q - 0.025), mid)).normalize()
+          const [core, rim] = this.outlined(new THREE.ConeGeometry(size * 3, size * 6, 20), new THREE.ConeGeometry(size * 3.6, size * 7.2, 20))
+          for (const c of [core, rim]) { c.position.copy(at(s * q, mid)); c.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir) }
+        }
+        head(span / 2 + size * 2 / rad)
+        if (half) head(span / 2 - size * 6.5 / rad)
+      }
+      if (!whole) this.frameBlock(t.axis, layers, t.mid)
+      if (half) {
+        const badge = label('2×'), mid = mids.reduce((x, y) => x + y, 0) / mids.length
+        badge.position.copy(at(0, mid, rad * 1.12)); badge.scale.setScalar(p.isCube ? 0.2 * n + 0.35 : 0.9); this.arrow.add(badge)
+      }
       this.arrow.position.copy(this.root.position)
     }
     this.draw()
+  }
+  /** A marker mesh with a white rim, so it stands out against stickers of any colour. */
+  private outlined(core: THREE.BufferGeometry, rim: THREE.BufferGeometry) {
+    const meshes = [new THREE.Mesh(core, new THREE.MeshBasicMaterial({ color: MARK })), new THREE.Mesh(rim, new THREE.MeshBasicMaterial({ color: '#ffffff', side: THREE.BackSide }))] as const
+    this.arrow.add(...meshes)
+    return meshes
+  }
+  /** Lines along the cuts that border the turning block. */
+  private frameBlock(axis: V3, layers: number[], mid: number) {
+    const p = this.p, loops: THREE.Vector3[][] = []
+    if (p.isCube) {
+      const h = p.n / 2 + 0.012, A = v(axis), B = new THREE.Vector3(A.y, A.z, A.x), C = A.clone().cross(B)
+      for (const d of [Math.min(...layers) - 0.5, Math.max(...layers) + 0.5]) {
+        const e = Math.abs(d) > p.n / 2 - 0.1 ? Math.sign(d) * h : d
+        loops.push([[1, 1], [-1, 1], [-1, -1], [1, -1]].map(([x, y]) => A.clone().multiplyScalar(e).addScaledVector(B, x * h).addScaledVector(C, y * h)))
+      }
+    } else {
+      // Cross-section of the tetrahedron where the corner (or tip) comes off.
+      const depth = mid > 2 ? 1.8 : 0.6, apex = v(axis).multiplyScalar(3)
+      loops.push(Object.values(TIPS).filter(c => dot(c, axis) < 0.9).map(c => apex.clone().lerp(v(c).multiplyScalar(3), (3 - depth) / 4).multiplyScalar(1.012)))
+    }
+    for (const q of loops) {
+      const path = new THREE.CurvePath<THREE.Vector3>()
+      q.forEach((c, i) => path.add(new THREE.LineCurve3(c, q[(i + 1) % q.length])))
+      this.arrow.add(new THREE.Mesh(new THREE.TubeGeometry(path, q.length * 48, p.isCube ? 0.012 * p.n + 0.008 : 0.035, 8), new THREE.MeshBasicMaterial({ color: MARK })))
+    }
+  }
+  private clearArrow() {
+    this.arrow.traverse(o => {
+      if (o instanceof THREE.Mesh) { o.geometry.dispose(); (o.material as THREE.Material).dispose() }
+      else if (o instanceof THREE.Sprite) { o.material.map?.dispose(); o.material.dispose() }
+    })
+    this.arrow.clear()
   }
   /** Look from the opposite corner while held. */
   peek(on: boolean) { this.glide = { from: this.cam.position.clone(), to: on ? new THREE.Vector3(-this.home.x, this.p.isCube ? -this.home.y : this.home.y, -this.home.z) : this.home.clone(), t0: performance.now() }; this.draw() }
@@ -178,6 +229,16 @@ export class View3D {
     }
     return best
   }
+}
+
+/** Round badge that always faces the viewer and is never hidden by the puzzle. */
+function label(text: string) {
+  const c = document.createElement('canvas'); c.width = c.height = 128
+  const g = c.getContext('2d')!
+  g.beginPath(); g.arc(64, 64, 58, 0, 2 * Math.PI); g.fillStyle = MARK; g.fill(); g.lineWidth = 8; g.strokeStyle = '#ffffff'; g.stroke()
+  g.fillStyle = '#ffffff'; g.font = "700 64px 'Rubik Variable', system-ui, sans-serif"; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 64, 68)
+  const map = new THREE.CanvasTexture(c); map.colorSpace = THREE.SRGBColorSpace
+  return new THREE.Sprite(new THREE.SpriteMaterial({ map, depthTest: false }))
 }
 
 /** Rounded sticker lying just above the face. */
